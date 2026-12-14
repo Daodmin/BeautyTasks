@@ -28,7 +28,7 @@ const CONFIRM_KEY: Record<FieldId, string> = {
   type: "set_field_confirm_type", title: "set_field_confirm_title", labels: "set_field_confirm_labels",
 };
 import { createFilterNote, updateFilterNote, deleteFilterNote, setFilterNavHidden, setFilterColor, renameFilterNote, listFilters, readFilter, FilterItem } from "./filterService";
-import { FilterCriteria, ViewOptions, DEFAULT_OPTIONS, DEFAULT_CRITERIA, countFilter, sortTasks, planReorder, collectTrashTargets, subtasksToDuplicate, ORDER_GAP } from "./filterEngine";
+import { FilterCriteria, ViewOptions, DEFAULT_OPTIONS, DEFAULT_CRITERIA, countFilter, sortTasks, planReorder, collectTrashTargets, subtasksToDuplicate, ORDER_GAP, OrderWrite } from "./filterEngine";
 import { ConfirmModal } from "./confirmModal";
 import { readNoteViewOptions, setNoteViewOption, readViewOptions, readNoteCriteria, setNoteCriteria, readCriteria, writeCriteria } from "./pageOptions";
 import { nextInstance, legacyToRRule } from "./recurrence";
@@ -2293,7 +2293,11 @@ export default class BeautyTasksPlugin extends Plugin {
   async moveTaskBefore(task: Task, before: Task | null): Promise<void> {
     const siblings = this.index.all().filter((t) => t.parent === task.parent && !isTrashed(t.status));
     const ordered = sortTasks(siblings, "manual", "asc", (t) => this.index.orderKey(t));
-    const writes = planReorder(ordered, task, before?.path ?? null);
+    await this.writeSortOrders(planReorder(ordered, task, before?.path ?? null));
+  }
+
+  /** Geplante Positionswerte (planReorder/planSlotReorder) nacheinander in die Notizen schreiben. */
+  async writeSortOrders(writes: OrderWrite[]): Promise<void> {
     for (const w of writes) {
       const f = this.app.vault.getAbstractFileByPath(w.path);
       if (!(f instanceof TFile)) continue;

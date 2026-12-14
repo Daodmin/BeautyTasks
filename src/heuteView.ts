@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf, setIcon, MarkdownRenderer, Component, Keymap, Menu, TFile, ViewStateResult } from "obsidian";
+import { ItemView, Notice, WorkspaceLeaf, setIcon, MarkdownRenderer, Component, Keymap, Menu, TFile, ViewStateResult } from "obsidian";
 import type BeautyTasksPlugin from "./main";
 import { PageCtx, PageRef, pageInfo, samePage, manageTitleKey } from "./pageCtx";
 import { dragTask, dragFromCol, startTaskDrag, endTaskDrag, applyDropPage } from "./taskDrag";
@@ -10,7 +10,7 @@ import { todayStr, combineDT, dateOf, groupLabel } from "./format";
 import { openDatePicker } from "./datePicker";
 import { listProjectsAndAreas, listManaged, isAreaPath, isInboxLink, baseName, openTaskNote, INBOX_KEY, ProjLists } from "./taskService";
 import { listFilters, readFilter, FilterItem } from "./filterService";
-import { applyFilter, countFilter, filterTasks, hasCriteria, sortTasks, groupTasks, dateColumnKeys, visibleRows, planDiff, agendaOwnRow, effectiveSubtasks, sortSubtasks, DEFAULT_CRITERIA, FilterGroup, FilterSort, PageLayout, LAYOUTS, SortDir, SubtaskDisplay, ViewOptions } from "./filterEngine";
+import { applyFilter, countFilter, filterTasks, hasCriteria, sortTasks, planSlotReorder, groupTasks, dateColumnKeys, visibleRows, planDiff, agendaOwnRow, effectiveSubtasks, sortSubtasks, DEFAULT_CRITERIA, FilterGroup, FilterSort, PageLayout, LAYOUTS, SortDir, SubtaskDisplay, ViewOptions } from "./filterEngine";
 import { FilterModal } from "./filterModal";
 import { NewItemModal } from "./newItemModal";
 import { buildItemMenu, showHiddenSubmenu, addGcalSyncItem, addOpenItems, openEdit, buildCreateSubmenu, buildTemplateMenu, NavMenuItem } from "./navMenu";
@@ -1023,15 +1023,21 @@ function attachTaskReorder(row: HTMLElement, grip: HTMLElement, list: HTMLElemen
  * Spalte, sondern auch den Platz darin. Bei jeder anderen Sortierung wäre das sinnlos: die
  * nächste Neuzeichnung würde die Handarbeit sofort wieder überschreiben.
  */
-function setupColumnDnd(colEl: HTMLElement, col: BoardColumn, plugin: BeautyTasksPlugin, manual: boolean, page: BoardAdd): void {
+function setupColumnDnd(colEl: HTMLElement, col: BoardColumn, ctx: PageCtx, manual: boolean, page: BoardAdd,
+  colTasks: Task[]): void {
+  const plugin = ctx.plugin;
   const listEl = (): HTMLElement | null => colEl.querySelector<HTMLElement>(".bt-kanban-list");
   const dragged = (): Task | undefined => { const p = dragTask(); return p ? plugin.index.get(p) : undefined; };
+  // Bei jeder anderen Sortierung lässt sich trotzdem INNERHALB der Spalte umsortieren: Der Zug
+  // schaltet die Seite dann auf „Manuell" (wie Todoist). Nicht in der „erledigt"-Spalte – die
+  // ordnet fest nach Abschlusszeit (s. sortColumn), ein Platz dort hielte nicht.
+  const inColumn = (): boolean => !manual && col.kind !== "done" && dragFromCol() === col.id;
   colEl.addEventListener("dragover", (e) => {
     if (!dragTask()) return;                       // nur eigene Karten (kein Vault-Drag)
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     colEl.addClass("is-drop");
-    const tk = manual ? dragged() : undefined;
+    const tk = manual || inColumn() ? dragged() : undefined;
     const l = listEl();
     if (l) { if (tk) showDropTarget(l, tk, plugin, e.clientY); else clearDropTarget(l); }
   });
@@ -1046,12 +1052,22 @@ function setupColumnDnd(colEl: HTMLElement, col: BoardColumn, plugin: BeautyTask
     colEl.removeClass("is-drop");
     const path = e.dataTransfer?.getData("text/plain") || dragTask();
     const fromCol = dragFromCol();
+    const sameCol = inColumn();
     const task = path ? plugin.index.get(path) : undefined;
     const l = listEl();
-    const before = manual && task && l ? showDropTarget(l, task, plugin, e.clientY) : undefined;
+    const before = (manual || sameCol) && task && l ? showDropTarget(l, task, plugin, e.clientY) : undefined;
     if (l) clearDropTarget(l);
     endTaskDrag();
     if (!task) return;
+    if (sameCol) {
+      if (before === undefined) return;          // keine Geschwister in der Spalte -> nichts zu tun
+      const shown = colTasks.filter((tk) => tk.parent === task.parent);
+      const writes = planSlotReorder(shown, task, before);
+      if (!writes.length) return;                // an dieselbe Stelle zurückgelegt
+      void plugin.writeSortOrders(writes).then(() => ctx.plugin.setPageOption(ctx.page, { sort: "manual" }))
+        .then(() => new Notice(t("board_sort_to_manual")));
+      return;
+    }
     // Seite zuerst: Kommt die Karte aus einem ANDEREN Projekt (Planungs-Split), gehört sie durch
     // den Abwurf hierher – sonst bekäme sie zwar den Status dieser Spalte, bliebe aber drüben und
     // wäre auf diesem Board nicht zu sehen (s. applyDropPage).
@@ -1107,7 +1123,8 @@ function renderKanbanBoard(root: HTMLElement, ctx: PageCtx, tasks: Task[], today
     colEl.dataset.col = col.id;
     const sentinel = isSentinelCol(col.id);
     if (sentinel) colEl.dataset.pin = "1";
-    if (col.onDrop) setupColumnDnd(colEl, col, plugin, opts.sort === "manual", add);   // kein Drop-Ziel -> kein DnD (z. B. „Überfällig")
+    const colTasks = sortColumn(cards.filter((tk) => col.has(tk)), col.kind, opts.sort, opts.sortDir, orderKey(plugin));
+    if (col.onDrop) setupColumnDnd(colEl, col, ctx, opts.sort === "manual", add, colTasks);   // kein Drop-Ziel -> kein DnD (z. B. „Überfällig")
 
     const head = colEl.createDiv({ cls: "bt-kanban-head" });
     // Der ganze Spaltenkopf ist der Ziehgriff zum Umsortieren (nicht bei Priorität/Sentinel).
@@ -1119,7 +1136,6 @@ function renderKanbanBoard(root: HTMLElement, ctx: PageCtx, tasks: Task[], today
     }
     head.createSpan({ cls: "bt-kanban-dot" }).style.background = col.tint;
     head.createSpan({ cls: "bt-kanban-title", text: col.title });
-    const colTasks = sortColumn(cards.filter((tk) => col.has(tk)), col.kind, opts.sort, opts.sortDir, orderKey(plugin));
     head.createSpan({ cls: "bt-kanban-count", text: String(colTasks.length) });
 
     const listEl = colEl.createDiv({ cls: "bt-kanban-list" });

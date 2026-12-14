@@ -333,6 +333,32 @@ export function planReorder(ordered: Task[], moved: Task, beforePath: string | n
   return [{ path: moved.path, order: mid }];
 }
 
+/**
+ * Plant einen Zug innerhalb einer Board-Spalte, deren Sortierung NICHT „Manuell" ist.
+ *
+ * `displayed` sind die Geschwister in der Reihenfolge, die der Nutzer gerade SIEHT (z. B. „Smart"),
+ * `moved` eingeschlossen. Der Zug schaltet die Seite danach auf „Manuell" – die Spalte soll dann
+ * genau so aussehen wie beim Loslassen, nicht in eine alte, unsichtbare Handreihenfolge springen.
+ *
+ * Deshalb werden die vorhandenen Positionswerte dieser Aufgaben als „Plätze" genommen und in der
+ * neuen Reihenfolge neu verteilt: Wer vorher Platz 30 und 50 hatte, behält diese Plätze, nur
+ * eben in anderer Zuordnung. Aufgaben außerhalb der Spalte (andere Status, andere Seiten) bleiben
+ * so relativ zu ihnen an ihrer Stelle. Fehlt einer der Aufgaben ein Wert oder sind Werte doppelt,
+ * gibt es keine sauberen Plätze – dann wird mit frischen Lücken durchnummeriert.
+ *
+ * Gibt nur die Schreibvorgänge zurück, die wirklich etwas ändern.
+ */
+export function planSlotReorder(displayed: Task[], moved: Task, beforePath: string | null): OrderWrite[] {
+  const rest = displayed.filter((t) => t.path !== moved.path);
+  const found = beforePath ? rest.findIndex((t) => t.path === beforePath) : -1;
+  const at = beforePath && found >= 0 ? found : rest.length;
+  const seq = [...rest.slice(0, at), moved, ...rest.slice(at)];
+  const vals = seq.map((t) => t.sortOrder);
+  const clean = vals.every((v): v is number => typeof v === "number") && new Set(vals).size === vals.length;
+  const slots = clean ? [...vals].sort((a, b) => a - b) : seq.map((_, i) => (i + 1) * ORDER_GAP);
+  return seq.flatMap((t, i) => (t.sortOrder === slots[i] ? [] : [{ path: t.path, order: slots[i] }]));
+}
+
 /** Lokales Datum + n Tage als ISO (YYYY-MM-DD), ohne UTC-Drift. */
 export function addDays(iso: string, n: number): string {
   const d = new Date(iso + "T00:00:00");
